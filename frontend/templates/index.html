@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClearBrief — AI Project Requirements Clarifier | NEXGEN MINDS</title>
+  <meta name="description" content="Convert vague client project requests into clear, structured, editable project briefs. Built by Team NEXGEN MINDS for MeetAndHack Hackathon Final Round." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}" />
+</head>
+<body>
+  <!-- Sticky Top Navigation -->
+  <header class="navbar" role="banner">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="ClearBrief Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <path d="m9 15 2 2 4-4"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">ClearBrief</span>
+          <span class="brand-team">by NEXGEN MINDS</span>
+        </span>
+      </a>
+
+      <nav class="nav-links" aria-label="Page sections">
+        <a href="#analyze-section">Analyze</a>
+        <a href="#results-dashboard" id="navResultsLink" class="is-disabled" aria-disabled="true">Results</a>
+        <a href="#brief-section" id="navBriefLink" class="is-disabled" aria-disabled="true">Project Brief</a>
+      </nav>
+
+      <div class="nav-status">
+        {% if ai_status.ai_configured %}
+        <span class="status-pill status-ai" title="LLM API configured via environment variables">
+          <span class="status-dot"></span>
+          AI-Assisted Ready
+        </span>
+        {% else %}
+        <span class="status-pill status-rule" title="No AI API key configured — using reliable deterministic rule-based engine">
+          <span class="status-dot"></span>
+          Rule-Based Engine
+        </span>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="main-content">
+    <!-- Hero Header -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-badge">MeetAndHack Hackathon Final Round</div>
+        <h1 class="hero-title">
+          Turn vague client requests into <span class="text-gradient">clear, editable project briefs</span>
+        </h1>
+        <p class="hero-subtitle">
+          Paste any incomplete client description to extract explicitly stated requirements, expose ambiguous wording,
+          detect missing details, generate prioritized clarification questions, and export a ready-to-send brief — without inventing a single fact.
+        </p>
+
+        <div class="workflow-steps" aria-label="How ClearBrief works">
+          <div class="workflow-step">
+            <span class="step-num">1</span>
+            <span>Paste client request</span>
+          </div>
+          <span class="step-arrow" aria-hidden="true">→</span>
+          <div class="workflow-step">
+            <span class="step-num">2</span>
+            <span>Spot vague wording &amp; gaps</span>
+          </div>
+          <span class="step-arrow" aria-hidden="true">→</span>
+          <div class="workflow-step">
+            <span class="step-num">3</span>
+            <span>Edit &amp; export brief</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Feature 1: Project Request Input -->
+    <section id="analyze-section" class="container section-block">
+      <div class="card input-card">
+        <div class="card-header input-header">
+          <div>
+            <h2 class="card-title">Client Project Request</h2>
+            <p class="card-subtitle">Paste raw emails, messages, or RFP notes exactly as the client sent them.</p>
+          </div>
+
+          <div class="sample-bar" aria-label="Sample project requests">
+            <span class="sample-label">Try a sample:</span>
+            {% for sample in sample_requests %}
+            <button
+              type="button"
+              class="btn-chip {% if loop.first %}btn-chip-accent{% endif %}"
+              data-sample-id="{{ sample.id }}"
+              data-sample-text="{{ sample.text | e }}"
+            >
+              {{ sample.label }}
+            </button>
+            {% endfor %}
+          </div>
+        </div>
+
+        <form id="analyzeForm" novalidate>
+          <div class="textarea-wrapper">
+            <label for="projectRequestInput" class="sr-only">Client project request text</label>
+            <textarea
+              id="projectRequestInput"
+              name="project_request"
+              class="request-textarea"
+              rows="6"
+              maxlength="{{ max_request_length }}"
+              placeholder='Example: "Build a modern website quickly with all important features. It should look professional, attractive, and be user-friendly."'
+              aria-describedby="inputHelpText charCounter validationAlert"
+            ></textarea>
+            <div class="textarea-footer">
+              <span id="inputHelpText" class="help-text">
+                Tip: Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to analyze immediately.
+              </span>
+              <span id="charCounter" class="char-counter" data-max="{{ max_request_length }}">0 / {{ "{:,}".format(max_request_length) }}</span>
+            </div>
+          </div>
+
+          <!-- Validation Alert -->
+          <div id="validationAlert" class="alert alert-error hidden" role="alert" aria-live="assertive">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            <span id="validationMessage"></span>
+          </div>
+
+          <div class="input-actions">
+            <label class="ai-toggle {% if not ai_status.ai_configured %}is-unavailable{% endif %}" title="{% if ai_status.ai_configured %}Toggle optional LLM analysis (falls back to rules if unavailable){% else %}No AI API key configured in .env — rule-based fallback runs automatically{% endif %}">
+              <input
+                type="checkbox"
+                id="useAiToggle"
+                {% if ai_status.ai_configured %}checked{% else %}disabled{% endif %}
+              />
+              <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+              <span class="toggle-label">
+                {% if ai_status.ai_configured %}
+                Use AI ({{ ai_status.ai_model }}) with rule fallback
+                {% else %}
+                Rule-based engine active <small>(no API key required)</small>
+                {% endif %}
+              </span>
+            </label>
+
+            <div class="action-buttons">
+              <button type="button" id="clearBtn" class="btn btn-secondary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6h18"/>
+                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+                </svg>
+                Clear
+              </button>
+              <button type="submit" id="analyzeBtn" class="btn btn-primary">
+                <span class="btn-spinner hidden" aria-hidden="true"></span>
+                <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"/>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <span class="btn-label">Analyze Request</span>
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Loading Skeleton State -->
+    <section id="loadingSection" class="container section-block hidden" aria-live="polite">
+      <div class="card loading-card">
+        <div class="loading-spinner-lg" aria-hidden="true"></div>
+        <h3>Analyzing client requirements…</h3>
+        <p>Extracting explicit facts, flagging vague phrasing, checking 9 completeness dimensions, and building your project brief.</p>
+      </div>
+    </section>
+
+    <!-- Empty State (Initial) -->
+    <section id="emptyStateSection" class="container section-block">
+      <div class="empty-state">
+        <div class="empty-icon" aria-hidden="true">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <polyline points="14 2 14 8 20 8"/>
+            <line x1="16" y1="13" x2="8" y2="13"/>
+            <line x1="16" y1="17" x2="8" y2="17"/>
+            <polyline points="10 9 9 9 8 9"/>
+          </svg>
+        </div>
+        <h3>Ready to clarify your next project</h3>
+        <p>ClearBrief checks every request for confirmed facts, ambiguous language, missing essentials, and produces prioritized client questions alongside an editable brief.</p>
+        <div class="empty-features">
+          <span>✓ Grounded extraction only</span>
+          <span>✓ 9-point completeness audit</span>
+          <span>✓ Copy, TXT &amp; PDF export</span>
+        </div>
+        <button type="button" id="emptyTrySampleBtn" class="btn btn-primary btn-sm">
+          Load Sample Vague Request
+        </button>
+      </div>
+    </section>
+
+    <!-- Analysis Results Dashboard -->
+    <div id="resultsDashboard" class="container results-wrapper hidden" aria-live="polite">
+      <!-- Engine Mode Notice Banner -->
+      <div id="engineNotice" class="engine-banner">
+        <span class="engine-badge" id="engineModeBadge">Rule-Based</span>
+        <span id="engineNoticeText"></span>
+      </div>
+
+      <!-- KPI Summary Cards -->
+      <section class="kpi-grid" aria-label="Analysis summary metrics">
+        <div class="card kpi-card kpi-score-card">
+          <div class="score-ring-wrap" aria-hidden="true">
+            <svg class="score-ring" viewBox="0 0 88 88">
+              <circle class="score-ring-bg" cx="44" cy="44" r="36" />
+              <circle id="scoreRingFill" class="score-ring-fill" cx="44" cy="44" r="36" stroke-dasharray="226.2" stroke-dashoffset="226.2" />
+            </svg>
+            <div class="score-ring-value">
+              <span id="metricClarityScore">0</span>
+              <small>/100</small>
+            </div>
+          </div>
+          <div class="kpi-meta">
+            <span class="kpi-label">Clarity Score</span>
+            <span id="metricRiskBadge" class="risk-pill">—</span>
+            <span id="metricRiskDesc" class="kpi-subtext">—</span>
+          </div>
+        </div>
+
+        <div class="card kpi-card">
+          <span class="kpi-icon icon-emerald" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+          <span class="kpi-label">Explicit Items Found</span>
+          <strong id="metricExtracted" class="kpi-number">0</strong>
+          <span id="metricExtractedSub" class="kpi-subtext">Grounded directly in input</span>
+        </div>
+
+        <div class="card kpi-card">
+          <span class="kpi-icon icon-amber" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          </span>
+          <span class="kpi-label">Vague Phrases</span>
+          <strong id="metricVague" class="kpi-number">0</strong>
+          <span class="kpi-subtext">Need measurable definition</span>
+        </div>
+
+        <div class="card kpi-card">
+          <span class="kpi-icon icon-rose" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          </span>
+          <span class="kpi-label">Clarification Questions</span>
+          <strong id="metricQuestions" class="kpi-number">0</strong>
+          <span id="metricQuestionsSub" class="kpi-subtext">0 High · 0 Med · 0 Low</span>
+        </div>
+      </section>
+
+      <!-- 9-Dimension Completeness Checklist -->
+      <section class="card coverage-card" aria-label="9-dimension completeness checklist">
+        <div class="coverage-header">
+          <div>
+            <h2 class="card-title-sm">Completeness Audit</h2>
+            <p class="card-subtitle">Status across the 9 essential project brief dimensions (Provided · Partially Provided · Missing)</p>
+          </div>
+          <span id="coverageSummaryText" class="coverage-ratio">0 / 9 provided</span>
+        </div>
+        <div id="coverageGrid" class="coverage-grid"></div>
+        <div id="scoreBreakdownBox" class="score-breakdown hidden">
+          <span class="score-breakdown-title">Why this Clarity Score?</span>
+          <ul id="scoreBreakdownList" class="score-breakdown-list"></ul>
+        </div>
+      </section>
+
+      <!-- Main 2-Column Analysis Grid -->
+      <div class="analysis-grid">
+        <!-- Feature 2: Extracted Requirements -->
+        <section class="card dashboard-card" id="requirements-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <span class="section-icon icon-emerald" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              </span>
+              <div>
+                <h2 class="card-title">Extracted Requirements</h2>
+                <p class="card-subtitle">Only information explicitly stated in the request</p>
+              </div>
+            </div>
+          </div>
+          <div id="requirementsContainer" class="requirements-groups"></div>
+        </section>
+
+        <!-- Feature 3: Vague Language Detection -->
+        <section class="card dashboard-card" id="vague-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <span class="section-icon icon-amber" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              </span>
+              <div>
+                <h2 class="card-title">Vague Language Detected</h2>
+                <p class="card-subtitle">Ambiguous phrases highlighted in context</p>
+              </div>
+            </div>
+            <span id="vagueCountBadge" class="count-badge badge-amber">0 found</span>
+          </div>
+
+          <div class="source-highlight-box">
+            <div class="source-highlight-label">Highlighted Original Request</div>
+            <p id="highlightedSourceText" class="source-highlight-text"></p>
+          </div>
+
+          <div id="vagueContainer" class="vague-list"></div>
+        </section>
+
+        <!-- Feature 4: Missing Information -->
+        <section class="card dashboard-card" id="missing-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <span class="section-icon icon-rose" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              </span>
+              <div>
+                <h2 class="card-title">Missing Information</h2>
+                <p class="card-subtitle">Gaps that must be confirmed — never guessed</p>
+              </div>
+            </div>
+            <span id="missingCountBadge" class="count-badge badge-rose">0 gaps</span>
+          </div>
+          <div id="missingContainer" class="missing-list"></div>
+        </section>
+
+        <!-- Feature 5: Clarification Questions -->
+        <section class="card dashboard-card" id="questions-section">
+          <div class="section-header">
+            <div class="section-title-group">
+              <span class="section-icon icon-indigo" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </span>
+              <div>
+                <h2 class="card-title">Clarification Questions</h2>
+                <p class="card-subtitle">Prioritized questions to send directly to the client</p>
+              </div>
+            </div>
+            <button type="button" id="copyQuestionsBtn" class="btn btn-secondary btn-xs">
+              Copy All
+            </button>
+          </div>
+
+          <div class="filter-bar" role="tablist" aria-label="Filter questions by priority">
+            <button type="button" class="filter-pill is-active" data-priority="All" role="tab" aria-selected="true">All</button>
+            <button type="button" class="filter-pill pill-high" data-priority="High" role="tab" aria-selected="false">High Priority</button>
+            <button type="button" class="filter-pill pill-medium" data-priority="Medium" role="tab" aria-selected="false">Medium</button>
+            <button type="button" class="filter-pill pill-low" data-priority="Low" role="tab" aria-selected="false">Low</button>
+          </div>
+
+          <div id="questionsContainer" class="questions-list"></div>
+        </section>
+      </div>
+
+      <!-- Features 6 & 7: Structured & Editable Project Brief -->
+      <section class="card brief-card" id="brief-section">
+        <div class="brief-header">
+          <div class="section-title-group">
+            <span class="section-icon icon-indigo" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            </span>
+            <div>
+              <div class="brief-title-row">
+                <h2 class="card-title">Structured Project Brief</h2>
+                <span id="briefEditedBadge" class="edited-badge hidden">Edited</span>
+              </div>
+              <p class="card-subtitle">Edit freely, preview structured sections, copy to clipboard, or download as TXT / PDF.</p>
+            </div>
+          </div>
+
+          <div class="brief-toolbar">
+            <button type="button" id="copyBriefBtn" class="btn btn-primary btn-sm">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              Copy to Clipboard
+            </button>
+            <button type="button" id="downloadBriefBtn" class="btn btn-secondary btn-sm">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Download TXT
+            </button>
+            <button type="button" id="downloadPdfBtn" class="btn btn-secondary btn-sm">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+              <span class="btn-pdf-label">Download PDF</span>
+            </button>
+            <button type="button" id="resetBriefBtn" class="btn btn-secondary btn-sm">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+              Reset
+            </button>
+          </div>
+        </div>
+
+        <div class="brief-tabs" role="tablist" aria-label="Brief display mode">
+          <button type="button" class="brief-tab is-active" id="tabEditBrief" role="tab" aria-selected="true" aria-controls="panelEditBrief">
+            Editable Brief (TXT)
+          </button>
+          <button type="button" class="brief-tab" id="tabPreviewBrief" role="tab" aria-selected="false" aria-controls="panelPreviewBrief">
+            Structured Preview
+          </button>
+        </div>
+
+        <div id="panelEditBrief" role="tabpanel" aria-labelledby="tabEditBrief">
+          <label for="editableBriefTextarea" class="sr-only">Editable generated project brief</label>
+          <textarea
+            id="editableBriefTextarea"
+            class="brief-textarea"
+            rows="22"
+            spellcheck="true"
+          ></textarea>
+          <div class="brief-meta-bar">
+            <span id="briefMetaInfo">Generated by ClearBrief</span>
+            <span id="briefStats">0 words · 0 lines</span>
+          </div>
+        </div>
+
+        <div id="panelPreviewBrief" class="brief-preview hidden" role="tabpanel" aria-labelledby="tabPreviewBrief"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>ClearBrief</strong> — Built by <strong>NEXGEN MINDS</strong> for the MeetAndHack Hackathon Final Round.
+      </div>
+      <div class="footer-note">
+        Extracts only explicitly stated facts. Works offline with rule-based fallback.
+      </div>
+    </div>
+  </footer>
+
+  <script src="{{ url_for('static', filename='js/script.js') }}"></script>
+</body>
+</html>
