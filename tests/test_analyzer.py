@@ -728,3 +728,117 @@ def test_pdf_export_handles_special_currency_symbols(client):
     assert resp.data.startswith(b"%PDF-")
     assert len(resp.data) > 800
 
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        (
+            "Build a hospital appointment booking website.\n\n"
+            "Pages required: Home, About Us, Doctors, Services, Book Appointment, My Appointments, Contact Us.\n\n"
+            "Deadline: April 30, 2027."
+        ),
+        (
+            "Build a hospital appointment booking website.\n\n"
+            "Pages required:\n"
+            "Home, About Us, Doctors, Services, Book Appointment, My Appointments, Contact Us.\n\n"
+            "Deadline: April 30, 2027."
+        ),
+        (
+            "Build a hospital appointment booking website.\n\n"
+            "Pages required:\n"
+            "Home\nAbout Us\nDoctors\nServices\nBook Appointment\nMy Appointments\nContact Us\n\n"
+            "Deadline: April 30, 2027."
+        ),
+        (
+            "Build a hospital appointment booking website.\n\n"
+            "- Pages required:\n"
+            "- Home\n"
+            "- About Us\n"
+            "- Doctors\n"
+            "- Services\n"
+            "- Book Appointment\n"
+            "- My Appointments\n"
+            "- Contact Us\n\n"
+            "- Deadline: April 30, 2027."
+        ),
+    ],
+)
+def test_hospital_pages_and_april_deadline_consistency(client, request_text):
+    resp = client.post("/api/analyze", json={"project_request": request_text, "use_ai": False})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["success"] is True
+
+    req = body["analysis"]["requirements"]
+    cov = {c["category"]: c for c in body["analysis"]["coverage"]}
+
+    # All 7 distinct pages must be extracted (Book Appointment and My Appointments must NOT collapse)
+    assert req["pages"] == [
+        "Home",
+        "About",
+        "Doctors",
+        "Services",
+        "Book Appointment",
+        "My Appointments",
+        "Contact",
+    ]
+    assert len(req["pages"]) == 7
+    assert "Booking" not in req["pages"]
+
+    # Deadline must be consistently extracted across requirements, coverage, and brief timeline
+    assert req["deadlines"] == ["April 30, 2027"]
+    assert cov["Website pages"]["status"] == "Provided"
+    assert "7 page(s)" in cov["Website pages"]["reason"]
+    assert cov["Deadline"]["status"] == "Provided"
+    assert "April 30, 2027" in cov["Deadline"]["reason"]
+    assert body["brief"]["sections"]["timeline"] == ["April 30, 2027"]
+    assert "Timeline: April 30, 2027" in body["brief"]["editable_text"]
+    assert "Timeline: Deadline:" not in body["brief"]["editable_text"]
+
+    # Missing questions must NOT ask for Website pages or Deadline
+    question_cats = {q["category"] for q in body["analysis"]["clarification_questions"]}
+    assert "Website pages" not in question_cats
+    assert "Deadline" not in question_cats
+
+
+@pytest.mark.parametrize(
+    "actor_phrase",
+    [
+        "Hospital will provide logo, doctor photos, and service information.",
+        "Organization will supply branding assets and logo.",
+        "Store owner will share the logo and brand guidelines.",
+        "Logo and branding assets will be provided by the hospital.",
+    ],
+)
+def test_client_actors_providing_logo_not_classified_as_deliverable(client, actor_phrase):
+    text = f"Build a website. {actor_phrase}"
+    resp = client.post("/api/analyze", json={"project_request": text, "use_ai": False})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    deliverables = body["analysis"]["requirements"]["deliverables"]
+    assert "Logo / branding assets" not in deliverables
+    assert "Website" in deliverables
+
+
+@pytest.mark.parametrize(
+    "deadline_line",
+    [
+        "Deadline: April 30, 2027.",
+        "Deadline - April 30, 2027.",
+        "Deadline \u2013 April 30, 2027.",
+        "Deadline \u2014 April 30, 2027.",
+    ],
+)
+def test_deadline_dash_and_colon_separators(client, deadline_line):
+    text = f"Build a website. {deadline_line}"
+    resp = client.post("/api/analyze", json={"project_request": text, "use_ai": False})
+    assert resp.status_code == 200
+    body = resp.get_json()
+    req = body["analysis"]["requirements"]
+    cov = {c["category"]: c for c in body["analysis"]["coverage"]}
+    assert req["deadlines"] == ["April 30, 2027"]
+    assert cov["Deadline"]["status"] == "Provided"
+    assert "April 30, 2027" in cov["Deadline"]["reason"]
+    assert body["brief"]["sections"]["timeline"] == ["April 30, 2027"]
+    assert "Timeline: April 30, 2027" in body["brief"]["editable_text"]
+

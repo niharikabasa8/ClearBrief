@@ -556,6 +556,8 @@ CANONICAL_PAGE_MAP: list[tuple[str, str]] = [
     (r"\b(?:contact\s+us|contact)\b", "Contact"),
     (r"\b(?:doctors?|our\s+doctors?)\b", "Doctors"),
     (r"\b(?:departments?|specialt(?:y|ies))\b", "Departments"),
+    (r"\b(?:my\s+appointments?|appointment\s+history)\b", "My Appointments"),
+    (r"\b(?:book\s+(?:an?\s+)?appointments?|appointment\s+booking)\b", "Book Appointment"),
     (r"\b(?:appointments?|booking)\b", "Booking"),
     (r"\b(?:blog|news|articles?)\b", "Blog"),
     (r"\b(?:faq|frequently\s+asked\s+questions)\b", "FAQ"),
@@ -584,7 +586,7 @@ PAGE_LIST_CLAUSE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 PAGE_SECTION_HEADER_PATTERN = re.compile(
-    r"^\s*(?:required\s+pages?|website\s+pages?|web\s+pages?|pages?\s+(?:required|needed|to\s+include)|pages?)\s*:\s*$",
+    r"^\s*(?:[-*•]+\s*)?(?:required\s+pages?|website\s+pages?|web\s+pages?|pages?\s+(?:required|needed|to\s+include)|pages?)\s*:\s*$",
     re.IGNORECASE,
 )
 INLINE_PAGES_PATTERN = re.compile(
@@ -608,7 +610,7 @@ VAGUE_BUDGET_PATTERN = r"\b(?:reasonable\s+budget|low\s+budget|limited\s+budget|
 # Concrete deadline patterns vs vague timing patterns
 CONCRETE_DEADLINE_PATTERN = (
     r"\b(?:"
-    r"(?:by|before|deadline(?:\s+is)?|due(?:\s+(?:on|by))?|launch(?:ing)?(?:\s+on|\s+by)?|deliver(?:ed|y)?\s+by|complete(?:d)?\s+by|finish(?:ed)?\s+by)(?:\s*:\s*|\s+)"
+    r"(?:by|before|deadline(?:\s+is)?|due(?:\s+(?:on|by))?|launch(?:ing)?(?:\s+on|\s+by)?|deliver(?:ed|y)?\s+by|complete(?:d)?\s+by|finish(?:ed)?\s+by)(?:\s*[:\-\u2013\u2014]\s*|\s+)"
     r"(?:\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{4}-\d{2}-\d{2}|"
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?|"
     r"(?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
@@ -938,6 +940,7 @@ def _extract_pages(text: str) -> list[str]:
         r"\b(homepage|home\s+page|about(?:\s+us)?\s+page|services?\s+page|pricing\s+page|"
         r"contact(?:\s+us)?\s+page|blog\s+page|faq\s+page|portfolio\s+page|gallery\s+page|"
         r"products?\s+page|shop\s+page|cart\s+page|checkout\s+page|my\s+orders?\s+page|"
+        r"my\s+appointments?\s+page|book\s+(?:an?\s+)?appointments?\s+page|"
         r"login\s+page|sign\s*up\s+page|booking\s+page|doctors?\s+page|privacy\s+policy|terms\s+of\s+service)\b",
         text,
         flags=re.IGNORECASE,
@@ -947,11 +950,17 @@ def _extract_pages(text: str) -> list[str]:
     found_pages: list[str] = []
     seen: set[str] = set()
     for chunk in candidates:
+        matched_spans: list[tuple[int, int]] = []
         hits: list[tuple[int, str]] = []
         for pattern, canonical in CANONICAL_PAGE_MAP:
-            m = re.search(pattern, chunk, flags=re.IGNORECASE)
-            if m:
-                hits.append((m.start(), canonical))
+            for m in re.finditer(pattern, chunk, flags=re.IGNORECASE):
+                start, end = m.span()
+                if any(s <= start and end <= e for s, e in matched_spans):
+                    continue
+                if any(not (end <= s or start >= e) for s, e in matched_spans):
+                    continue
+                matched_spans.append((start, end))
+                hits.append((start, canonical))
         hits.sort(key=lambda item: item[0])
         for _, canonical in hits:
             key = canonical.lower()
@@ -1099,8 +1108,11 @@ def extract_requirements(text: str) -> dict[str, list[str]]:
     requested_features = _normalize_features(requested_features)
 
     client_provided_logo = re.search(
-        r"\b(?:client|customer|company|business|clinic|we|our\s+team)\s+(?:will\s+)?(?:provide|provides|provided|supply|supplies|share|shares)\s+"
-        r"(?:the\s+)?[^.;\n]{0,60}\b(?:logo|branding(?:\s+assets?|\s+guidelines?)?|brand\s+assets?|visual\s+identity)\b",
+        r"\b(?:client|customer|company|business|clinic|hospital|organization|organisation|store|shop|merchant|owner|we|our\s+team|my\s+team)\s+"
+        r"(?:will\s+)?(?:provide|provides|provided|supply|supplies|share|shares)\s+"
+        r"(?:the\s+)?[^.;\n]{0,60}\b(?:logo|branding(?:\s+assets?|\s+guidelines?)?|brand\s+assets?|visual\s+identity)\b|"
+        r"\b(?:logo|branding(?:\s+assets?|\s+guidelines?)?|brand\s+assets?|visual\s+identity)\b"
+        r"[^.;\n]{0,40}\b(?:provided|supplied|shared)\s+by\s+(?:the\s+)?(?:client|customer|company|business|clinic|hospital|organization|organisation|store|shop|merchant|owner)\b",
         text,
         flags=re.IGNORECASE,
     )
@@ -1118,7 +1130,7 @@ def extract_requirements(text: str) -> dict[str, list[str]]:
     for match in re.finditer(CONCRETE_DEADLINE_PATTERN, text, flags=re.IGNORECASE):
         raw_deadline = match.group(0).strip()
         # Clean redundant "Deadline:" label so UI & brief display clean dates (e.g. "March 15, 2027").
-        clean_deadline = re.sub(r"^(?:deadline|target\s+(?:date|launch))\s*(?:is|:)\s*", "", raw_deadline, flags=re.IGNORECASE).strip()
+        clean_deadline = re.sub(r"^(?:deadline|target\s+(?:date|launch))\s*(?:is|[:\-\u2013\u2014])\s*", "", raw_deadline, flags=re.IGNORECASE).strip()
         deadlines.append(clean_deadline or raw_deadline)
 
     vague_deadline_matches = [m.group(0).strip() for m in re.finditer(VAGUE_DEADLINE_PATTERN, text, flags=re.IGNORECASE)]
@@ -1186,7 +1198,9 @@ def evaluate_coverage(
     vague_canonicals = {v.get("canonical", v["phrase"]).lower() for v in vague_phrases}
 
     audience_mentions = _extract_audience_mentions(text)
-    pages = requirements.get("pages") or _extract_pages(text)
+    # Use normalized extracted requirements as the single source of truth so
+    # coverage results can never contradict requirements.*
+    pages = list(requirements["pages"]) if "pages" in requirements else _extract_pages(text)
     has_explicit_page_count = bool(re.search(r"\b\d+\s+pages?\b", text, flags=re.IGNORECASE))
     has_vague_pages = bool(vague_canonicals & {"few pages", "several pages"})
 
@@ -1203,10 +1217,24 @@ def evaluate_coverage(
     )
 
     content_assets = _extract_content_mentions(text)
-    budget_values = re.findall(BUDGET_VALUE_PATTERN, text, flags=re.IGNORECASE)
-    has_vague_budget = bool(re.search(VAGUE_BUDGET_PATTERN, text, flags=re.IGNORECASE))
-    concrete_deadlines = re.findall(CONCRETE_DEADLINE_PATTERN, text, flags=re.IGNORECASE)
-    has_vague_deadline = bool(re.search(VAGUE_DEADLINE_PATTERN, text, flags=re.IGNORECASE))
+    constraints = requirements.get("constraints", [])
+    extracted_budgets = [
+        re.sub(r"^Budget\s+stated:\s*", "", c, flags=re.IGNORECASE).strip()
+        for c in constraints
+        if c.lower().startswith("budget stated:")
+    ]
+    budget_values = extracted_budgets if extracted_budgets else re.findall(BUDGET_VALUE_PATTERN, text, flags=re.IGNORECASE)
+    has_vague_budget = any(
+        c.lower().startswith("budget constraint") for c in constraints
+    ) or bool(re.search(VAGUE_BUDGET_PATTERN, text, flags=re.IGNORECASE))
+
+    extracted_deadlines = requirements.get("deadlines", [])
+    concrete_deadlines = [
+        d for d in extracted_deadlines if "(exact date not specified)" not in d.lower()
+    ]
+    has_vague_deadline = any(
+        "(exact date not specified)" in d.lower() for d in extracted_deadlines
+    ) or bool(re.search(VAGUE_DEADLINE_PATTERN, text, flags=re.IGNORECASE))
 
     tech_mentions = []
     for p in TECH_PATTERNS:
@@ -1316,7 +1344,7 @@ def evaluate_coverage(
 
     if concrete_deadlines:
         val = concrete_deadlines[0] if isinstance(concrete_deadlines[0], str) else str(concrete_deadlines[0])
-        val = re.sub(r"^(?:deadline|target\s+(?:date|launch))\s*(?:is|:)\s*", "", val.strip(), flags=re.IGNORECASE).strip()
+        val = re.sub(r"^(?:deadline|target\s+(?:date|launch))\s*(?:is|[:\-\u2013\u2014])\s*", "", val.strip(), flags=re.IGNORECASE).strip()
         status_and_reason["Deadline"] = (
             "Provided",
             f"Target timeframe/date stated ({val}).",
