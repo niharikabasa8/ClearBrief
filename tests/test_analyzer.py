@@ -920,3 +920,137 @@ def test_pdf_export_formatting_wrapping_unicode_and_edited_text(client):
     # Verify edited text is preserved inside generated PDF bytes (via ReportLab text drawing)
     assert resp.data != generate_brief_pdf_bytes(brief["editable_text"], "ClearBrief \u2014 Formatted Brief", brief["engine_label"])
 
+
+def test_pdf_extracted_text_preserves_all_word_spaces_and_complete_note():
+    """Simulate strict PDF text extraction (no space inserted on T*) across all reported cases."""
+    import base64
+    import re
+    import zlib
+
+    sample_brief = (
+        "============================================================\n"
+        "CLEARBRIEF \u2014 PROJECT BRIEF\n"
+        "Prepared by ClearBrief (Team NEXGEN MINDS)\n"
+        "Generated: 2027-01-02 00:44 | Mode: Rule-Based Analysis\n"
+        "Clarity Score: 42/100 \u2014 Major Gaps \u2014 Do Not Build Yet\n"
+        "============================================================\n\n"
+        "ORIGINAL CLIENT REQUEST\n"
+        "------------------------------------------------------------\n"
+        "Build a modern, simple, user-friendly, secure online grocery website.\n"
+        "Pages required: Home, About Us, Products, Cart, Checkout, Contact, and My Orders pages should be clean.\n"
+        "Customers can add items to their cart and place orders \u2022 The development team will handle hosting and deployment.\n\n"
+        "6. MISSING INFORMATION\n"
+        "------------------------------------------------------------\n"
+        "- [Missing] Technology preferences: No preferred tech stack, platform, CMS, hosting environment, or integration constraints are specified.\n"
+        "- [Missing] Content requirements: Will supply product descriptions and images later.\n\n"
+        "8. CLARIFICATION QUESTIONS\n"
+        "------------------------------------------------------------\n"
+        "[HIGH PRIORITY]\n"
+        "1. (Content requirements) Will you supply final text copy, product descriptions, images, logos, and brand guidelines, or do you need content creation included?\n"
+        "2. (Responsibilities) Who is responsible for providing content, domain purchase, reviewing milestones, and post-launch maintenance?\n\n"
+        "[MEDIUM PRIORITY]\n"
+        "1. (Technology preferences) Do you have preferred technologies, CMS/platforms (e.g., custom code, React/Flask, WordPress, Shopify), or existing hosting?\n"
+        '2. (Clarify "secure") What specific security or compliance standards apply (e.g., HTTPS, role-based access, GDPR, PCI)?\n'
+        '3. (Clarify "easy to use") What are the top 2\u20133 tasks users should complete effortlessly, and how tech-savvy is your audience?\n\n'
+        "============================================================\n"
+        "Note: This brief contains only explicitly stated information.\n"
+        "Unconfirmed or missing details must be approved by the client\n"
+        "before finalizing scope, cost, or delivery dates.\n"
+        "============================================================\n"
+    )
+
+    def _extract_ascii_stream_text(pdf_bytes: bytes) -> str:
+        chunks: list[str] = []
+        for m in re.finditer(rb"stream\r?\n(.*?)endstream", pdf_bytes, re.DOTALL):
+            raw = m.group(1).strip()
+            if not raw.startswith(b"<~"):
+                raw = b"<~" + raw
+            try:
+                dec = zlib.decompress(
+                    base64.a85decode(raw, adobe=True, ignorechars=b" \t\r\n")
+                ).decode("latin-1", errors="replace")
+            except Exception:
+                continue
+            if "BT" not in dec:
+                continue
+            for line in dec.splitlines():
+                for tm in re.finditer(r"\(((?:\\.|[^\\()])*)\)\s*Tj", line):
+                    val = (
+                        tm.group(1)
+                        .replace(r"\(", "(")
+                        .replace(r"\)", ")")
+                        .replace(r"\\", "\\")
+                    )
+                    chunks.append(val)
+                if re.search(r"\bT\*", line):
+                    # Preserve newline only for visual block separation; NO synthetic space added
+                    # so missing trailing spaces before T* would immediately fail assertions!
+                    chunks.append("\n")
+        return "".join(chunks)
+
+    # 1. Inspect core Helvetica fallback where every glyph is direct ASCII
+    with patch("backend.brief_generator._register_pdf_fonts", return_value=("Helvetica", "Helvetica-Bold", False)):
+        pdf_ascii = generate_brief_pdf_bytes(sample_brief, "ClearBrief \u2014 Project Brief", "Rule-Based Analysis")
+
+    extracted = _extract_ascii_stream_text(pdf_ascii)
+    flat = extracted.replace("\n", "")
+
+    # All reported word-concatenation cases must NOT appear even without adding spaces on T*
+    forbidden = [
+        "My Orderspages",
+        "items totheir cart",
+        "integrationconstraints",
+        "productdescriptions",
+        "domainpurchase",
+        "React/Flask,WordPress",
+        "GDPR,PCI",
+        "youraudience",
+    ]
+    for bad in forbidden:
+        assert bad not in flat, f"Found joined text {bad!r} in extracted PDF!"
+
+    # Inline bullet must NEVER remain on the same line as "place orders"
+    assert "orders\u2022 The development team" not in extracted
+    assert "orders- The development team" not in extracted
+    assert "orders - The development team" not in extracted
+
+    # All expected properly spaced phrases must be present
+    required = [
+        "My Orders pages",
+        "items to their cart",
+        "integration constraints",
+        "product descriptions",
+        "domain purchase",
+        "React/Flask, WordPress",
+        "GDPR, PCI",
+        "your audience",
+        "Note: This brief contains only explicitly stated information.",
+        "Unconfirmed or missing details must be approved by the client",
+        "before finalizing scope, cost, or delivery dates.",
+    ]
+    for expected in required:
+        assert expected in flat, f"Missing properly spaced text {expected!r} in extracted PDF!"
+
+    # "The development team" must appear on its own bullet line separate from "place orders"
+    assert re.search(
+        r"place orders\s*\n\s*(?:[-\u2022]\s*\n?\s*)?The development team",
+        extracted,
+    ), "Expected 'The development team' on a separate line after 'place orders'"
+
+    # 2. Multi-page PDF with Unicode font also succeeds and has zero negative Tw
+    multi_page_brief = sample_brief.replace(
+        "Note: This brief",
+        "\n".join(f"- Extra scope line {n}: Budget \u20b9{n},000" for n in range(1, 55))
+        + "\n\nNote: This brief",
+    )
+    pdf_unicode = generate_brief_pdf_bytes(multi_page_brief, "ClearBrief \u2014 Multi-page", "Rule-Based Analysis")
+    assert pdf_unicode.startswith(b"%PDF-")
+    assert len(re.findall(rb"/Type\s*/Page\b", pdf_unicode)) >= 2
+
+    with patch("backend.brief_generator._register_pdf_fonts", return_value=("Helvetica", "Helvetica-Bold", False)):
+        pdf_multi_ascii = generate_brief_pdf_bytes(multi_page_brief, "ClearBrief \u2014 Multi-page", "Rule-Based Analysis")
+    multi_flat = _extract_ascii_stream_text(pdf_multi_ascii).replace("\n", "")
+    assert "Note: This brief contains only explicitly stated information." in multi_flat
+    assert "before finalizing scope, cost, or delivery dates." in multi_flat
+    assert "INR 1,000" in multi_flat
+

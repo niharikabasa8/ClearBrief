@@ -297,31 +297,211 @@ def generate_brief_pdf_bytes(
 ) -> bytes:
     """Render the exact latest edited project brief text as a clean, formatted PDF.
 
+    Uses ReportLab's simpleSplit() with explicit trailing word spaces on wrapped
+    lines inside custom Flowables so that BOTH visual rendering AND copy-paste /
+    text extraction preserve spaces between every word and never merge bullets
+    with adjacent paragraphs.
+
     Guarantees:
-    - Proper word, bullet, heading, and paragraph spacing (no negative word-space shrinkage).
+    - Proper word, bullet, heading, and paragraph spacing (zero negative Tw).
     - Full Unicode currency symbol support (₹, €, £, $) when system TTFont is available.
     - Clean paragraph wrapping and automatic page breaks with no orphaned headings.
     - Closing note rendered intact inside a bordered callout box (never clipped/truncated).
     - Exact preservation of latest edited brief content and section order.
     """
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_LEFT
     from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import (
-        HRFlowable,
-        KeepTogether,
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        Table,
-        TableStyle,
-    )
+    from reportlab.lib.utils import simpleSplit
+    from reportlab.platypus import Flowable, KeepTogether, SimpleDocTemplate, Spacer
 
     regular_font, bold_font, is_unicode = _register_pdf_fonts()
     bullet_glyph = "\u2022" if is_unicode else "-"
     content_width = A4[0] - (36 * mm)
+
+    class _WrappedBlock(Flowable):
+        """Draws wrapped left-aligned text lines with exact spacing and optional hanging bullet."""
+
+        def __init__(
+            self,
+            text: str,
+            font_name: str,
+            font_size: float,
+            leading: float,
+            color: Any,
+            width: float,
+            left_indent: float = 0.0,
+            space_before: float = 0.0,
+            space_after: float = 3.5,
+            prefix: str | None = None,
+            prefix_font: str | None = None,
+            prefix_size: float | None = None,
+            prefix_color: Any = None,
+            prefix_x: float = 0.0,
+            underline_color: Any = None,
+            underline_thickness: float = 0.0,
+            underline_gap: float = 3.0,
+            keep_with_next: bool = False,
+            append_trailing_space_on_last: bool = False,
+        ) -> None:
+            super().__init__()
+            self.text = text
+            self.font_name = font_name
+            self.font_size = font_size
+            self.leading = leading
+            self.color = color
+            self.block_width = width
+            self.left_indent = left_indent
+            self.spaceBefore = space_before
+            self.spaceAfter = space_after
+            self.prefix = prefix
+            self.prefix_font = prefix_font or font_name
+            self.prefix_size = prefix_size or font_size
+            self.prefix_color = prefix_color or color
+            self.prefix_x = prefix_x
+            self.underline_color = underline_color
+            self.underline_thickness = underline_thickness
+            self.underline_gap = underline_gap
+            self.keepWithNext = keep_with_next
+            self.append_trailing_space_on_last = append_trailing_space_on_last
+
+            text_width = max(40.0, self.block_width - self.left_indent)
+            self._lines = simpleSplit(self.text, self.font_name, self.font_size, text_width) or [""]
+
+        def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+            self.block_width = availWidth
+            text_width = max(40.0, availWidth - self.left_indent)
+            self._lines = simpleSplit(self.text, self.font_name, self.font_size, text_width) or [""]
+            height = len(self._lines) * self.leading
+            if self.underline_color is not None and self.underline_thickness > 0:
+                height += self.underline_gap + self.underline_thickness
+            return availWidth, height
+
+        def split(self, availWidth: float, availHeight: float) -> list[Flowable]:
+            # Never split short items, headings, or prefix lines awkwardly.
+            if self.keepWithNext or len(self._lines) <= 2 or self.prefix is not None:
+                return []
+            self.wrap(availWidth, availHeight)
+            fit_lines = int(availHeight // self.leading)
+            if fit_lines < 2 or fit_lines >= len(self._lines):
+                return []
+            first_text = " ".join(self._lines[:fit_lines])
+            rest_text = " ".join(self._lines[fit_lines:])
+            head = _WrappedBlock(
+                first_text,
+                self.font_name,
+                self.font_size,
+                self.leading,
+                self.color,
+                availWidth,
+                left_indent=self.left_indent,
+                space_before=self.spaceBefore,
+                space_after=0.0,
+                append_trailing_space_on_last=True,
+            )
+            tail = _WrappedBlock(
+                rest_text,
+                self.font_name,
+                self.font_size,
+                self.leading,
+                self.color,
+                availWidth,
+                left_indent=self.left_indent,
+                space_before=0.0,
+                space_after=self.spaceAfter,
+                append_trailing_space_on_last=self.append_trailing_space_on_last,
+            )
+            return [head, tail]
+
+        def draw(self) -> None:
+            c = self.canv
+            c.saveState()
+            total_height = len(self._lines) * self.leading
+            if self.underline_color is not None and self.underline_thickness > 0:
+                total_height += self.underline_gap + self.underline_thickness
+            top_baseline = total_height - self.font_size
+
+            # Draw optional bullet / question number at its own hanging x-position
+            if self.prefix is not None:
+                c.setFont(self.prefix_font, self.prefix_size)
+                c.setFillColor(self.prefix_color)
+                c.drawString(self.prefix_x, top_baseline, self.prefix + " ")
+
+            # Draw wrapped text lines with an explicit trailing space before T*
+            # so PDF text extractors and copy-paste never join words across wrapped lines.
+            tx = c.beginText(self.left_indent, top_baseline)
+            tx.setFont(self.font_name, self.font_size)
+            tx.setLeading(self.leading)
+            tx.setWordSpace(0.0)
+            tx.setCharSpace(0.0)
+            c.setFillColor(self.color)
+            last_idx = len(self._lines) - 1
+            for i, ln in enumerate(self._lines):
+                needs_space = (i < last_idx) or self.append_trailing_space_on_last
+                draw_ln = ln + " " if (needs_space and not ln.endswith(" ")) else ln
+                tx.textLine(draw_ln)
+            c.drawText(tx)
+
+            if self.underline_color is not None and self.underline_thickness > 0:
+                c.setStrokeColor(self.underline_color)
+                c.setLineWidth(self.underline_thickness)
+                c.line(0, 0, self.block_width, 0)
+            c.restoreState()
+
+    class _NoteCalloutBox(Flowable):
+        """Bordered callout box that measures exact wrapped note height so it never truncates."""
+
+        def __init__(self, text: str, width: float) -> None:
+            super().__init__()
+            self.text = text
+            self.box_width = width
+            self.font_name = regular_font
+            self.font_size = 8.6
+            self.leading = 13.0
+            self.pad_left = 12.0
+            self.pad_right = 12.0
+            self.pad_top = 9.0
+            self.pad_bottom = 9.0
+            self.spaceBefore = 10.0
+            self.spaceAfter = 4.0
+            self._lines: list[str] = []
+
+        def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+            self.box_width = availWidth
+            inner_width = max(60.0, availWidth - self.pad_left - self.pad_right)
+            self._lines = simpleSplit(self.text, self.font_name, self.font_size, inner_width) or [""]
+            box_height = self.pad_top + self.pad_bottom + (len(self._lines) * self.leading)
+            return availWidth, box_height
+
+        def draw(self) -> None:
+            c = self.canv
+            c.saveState()
+            box_height = self.pad_top + self.pad_bottom + (len(self._lines) * self.leading)
+
+            # Background fill & border
+            c.setFillColor(colors.HexColor("#F8FAFC"))
+            c.setStrokeColor(colors.HexColor("#CBD5E1"))
+            c.setLineWidth(0.6)
+            c.rect(0, 0, self.box_width, box_height, fill=1, stroke=1)
+
+            # Indigo left accent bar
+            c.setFillColor(colors.HexColor("#4F46E5"))
+            c.rect(0, 0, 3.0, box_height, fill=1, stroke=0)
+
+            # Wrapped note text with guaranteed trailing space before T*
+            top_baseline = box_height - self.pad_top - self.font_size
+            tx = c.beginText(self.pad_left, top_baseline)
+            tx.setFont(self.font_name, self.font_size)
+            tx.setLeading(self.leading)
+            tx.setWordSpace(0.0)
+            tx.setCharSpace(0.0)
+            c.setFillColor(colors.HexColor("#334155"))
+            last_idx = len(self._lines) - 1
+            for i, ln in enumerate(self._lines):
+                draw_ln = ln + " " if (i < last_idx and not ln.endswith(" ")) else ln
+                tx.textLine(draw_ln)
+            c.drawText(tx)
+            c.restoreState()
 
     buffer = io.BytesIO()
 
@@ -356,147 +536,35 @@ def generate_brief_pdf_bytes(
         leftMargin=18 * mm,
         rightMargin=18 * mm,
         topMargin=22 * mm,
-        bottomMargin=22 * mm,
+        bottomMargin=24 * mm,
         title=_safe_pdf_text(title, is_unicode),
         author="ClearBrief - Team NEXGEN MINDS",
     )
 
-    styles = getSampleStyleSheet()
-    common_para = {
-        "alignment": TA_LEFT,
-        "wordWrap": "LTR",
-        "splitLongWords": 1,
-        "spaceShrinkage": 0.0,
-    }
-
-    title_style = ParagraphStyle(
-        "CBTitle",
-        parent=styles["Heading1"],
-        fontName=bold_font,
-        fontSize=15.5,
-        leading=20,
-        textColor=colors.HexColor("#0F172A"),
-        spaceAfter=5,
-        **common_para,
-    )
-    meta_style = ParagraphStyle(
-        "CBMeta",
-        parent=styles["Normal"],
-        fontName=regular_font,
-        fontSize=8.5,
-        leading=12.5,
-        textColor=colors.HexColor("#475569"),
-        spaceAfter=2,
-        **common_para,
-    )
-    section_text_style = ParagraphStyle(
-        "CBSectionText",
-        parent=styles["Heading2"],
-        fontName=bold_font,
-        fontSize=10.5,
-        leading=14,
-        textColor=colors.HexColor("#4F46E5"),
-        spaceBefore=0,
-        spaceAfter=0,
-        **common_para,
-    )
-    subheading_style = ParagraphStyle(
-        "CBSubheading",
-        parent=styles["Normal"],
-        fontName=bold_font,
-        fontSize=9.2,
-        leading=13.5,
-        textColor=colors.HexColor("#1E293B"),
-        spaceBefore=6,
-        spaceAfter=3,
-        keepWithNext=True,
-        **common_para,
-    )
-    body_style = ParagraphStyle(
-        "CBBody",
-        parent=styles["Normal"],
-        fontName=regular_font,
-        fontSize=9.2,
-        leading=14,
-        textColor=colors.HexColor("#1E293B"),
-        spaceAfter=3.5,
-        **common_para,
-    )
-    bullet_style = ParagraphStyle(
-        "CBBullet",
-        parent=body_style,
-        leftIndent=15,
-        firstLineIndent=0,
-        bulletIndent=4,
-        bulletFontName=bold_font,
-        bulletFontSize=9.2,
-        bulletColor=colors.HexColor("#4F46E5"),
-        spaceAfter=3,
-    )
-    numbered_style = ParagraphStyle(
-        "CBNumbered",
-        parent=body_style,
-        leftIndent=18,
-        firstLineIndent=0,
-        bulletIndent=2,
-        bulletFontName=bold_font,
-        bulletFontSize=8.8,
-        bulletColor=colors.HexColor("#334155"),
-        spaceAfter=4,
-    )
-    note_style = ParagraphStyle(
-        "CBNote",
-        parent=styles["Normal"],
-        fontName=regular_font,
-        fontSize=8.6,
-        leading=13,
-        textColor=colors.HexColor("#334155"),
-        spaceAfter=0,
-        **common_para,
-    )
-
-    def _make_section_heading(text: str) -> Any:
-        tbl = Table(
-            [[Paragraph(escape(text), section_text_style)]],
-            colWidths=[content_width],
-            style=TableStyle(
-                [
-                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                    ("TOPPADDING", (0, 0), (-1, -1), 9),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                    ("LINEBELOW", (0, 0), (-1, -1), 0.75, colors.HexColor("#CBD5E1")),
-                ]
-            ),
-        )
-        tbl.keepWithNext = True
-        tbl.spaceAfter = 5
-        return tbl
-
-    def _make_note_callout(note_text: str) -> Any:
-        tbl = Table(
-            [[Paragraph(escape(note_text), note_style)]],
-            colWidths=[content_width],
-            style=TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-                    ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#4F46E5")),
-                    ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                    ("TOPPADDING", (0, 0), (-1, -1), 8),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ]
-            ),
-        )
-        return KeepTogether([Spacer(1, 10), tbl])
+    color_title = colors.HexColor("#0F172A")
+    color_brand = colors.HexColor("#4F46E5")
+    color_meta = colors.HexColor("#475569")
+    color_body = colors.HexColor("#1E293B")
+    color_sub = colors.HexColor("#334155")
+    color_rule = colors.HexColor("#CBD5E1")
 
     def _is_divider(line: str) -> bool:
         return bool(re.fullmatch(r"[=\-_*]{6,}", line))
 
     story: list[Any] = [
-        Paragraph(escape(_clean_spacing(_safe_pdf_text(title, is_unicode))), title_style),
-        HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#4F46E5"), spaceAfter=8),
+        _WrappedBlock(
+            _clean_spacing(_safe_pdf_text(title, is_unicode)),
+            bold_font,
+            15.5,
+            20.0,
+            color_title,
+            content_width,
+            space_after=8.0,
+            underline_color=color_brand,
+            underline_thickness=1.5,
+            underline_gap=4.0,
+            keep_with_next=True,
+        ),
     ]
 
     raw_lines = brief_text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
@@ -505,12 +573,24 @@ def generate_brief_pdf_bytes(
     last_was_spacer = False
 
     while idx < total_lines:
-        line = _clean_spacing(_safe_pdf_text(raw_lines[idx], is_unicode))
+        raw_line = raw_lines[idx]
         idx += 1
 
+        # Split any inline bullet placed after prose BEFORE _safe_pdf_text maps '•' -> '-'
+        # so bullets always start cleanly on their own line in BOTH Unicode and fallback fonts.
+        if "\u2022" in raw_line and re.search(r"\S\s*\u2022\s+\S", raw_line):
+            parts = [p.strip() for p in re.split(r"\s*\u2022\s+", raw_line) if p.strip()]
+            if len(parts) > 1:
+                rebuilt = [parts[0]] + [f"- {p}" for p in parts[1:]]
+                raw_lines[idx:idx] = rebuilt
+                total_lines = len(raw_lines)
+                continue
+
+        line = _clean_spacing(_safe_pdf_text(raw_line, is_unicode))
+
         if not line:
-            if not last_was_spacer and len(story) > 2:
-                story.append(Spacer(1, 4.5))
+            if not last_was_spacer and len(story) > 1:
+                story.append(Spacer(1, 5.0))
                 last_was_spacer = True
             continue
 
@@ -519,7 +599,7 @@ def generate_brief_pdf_bytes(
 
         last_was_spacer = False
 
-        # Closing disclaimer note: merge wrapped lines into one clean callout box so it never truncates or splits.
+        # Closing disclaimer note: merge wrapped lines into one exact-height callout box.
         if line.startswith("Note:"):
             note_parts = [line]
             while idx < total_lines:
@@ -528,7 +608,7 @@ def generate_brief_pdf_bytes(
                     break
                 note_parts.append(nxt)
                 idx += 1
-            story.append(_make_note_callout(" ".join(note_parts)))
+            story.append(KeepTogether([Spacer(1, 8.0), _NoteCalloutBox(" ".join(note_parts), content_width)]))
             continue
 
         # Major numbered section headings or all-caps block headers
@@ -536,7 +616,22 @@ def generate_brief_pdf_bytes(
             re.match(r"^\d+\.\s+[A-Z0-9 &,/-]+$", line)
             or line in {"ORIGINAL CLIENT REQUEST", "EXPLICIT RESPONSIBILITIES STATED"}
         ):
-            story.append(_make_section_heading(line))
+            story.append(
+                _WrappedBlock(
+                    line,
+                    bold_font,
+                    10.5,
+                    14.5,
+                    color_brand,
+                    content_width,
+                    space_before=10.0,
+                    space_after=5.0,
+                    underline_color=color_rule,
+                    underline_thickness=0.75,
+                    underline_gap=3.0,
+                    keep_with_next=True,
+                )
+            )
             continue
 
         # Banner metadata lines
@@ -546,24 +641,57 @@ def generate_brief_pdf_bytes(
             or line.startswith("Generated: ")
             or line.startswith("Clarity Score: ")
         ):
-            story.append(Paragraph(escape(line), meta_style))
+            story.append(
+                _WrappedBlock(
+                    line,
+                    regular_font,
+                    8.5,
+                    12.5,
+                    color_meta,
+                    content_width,
+                    space_after=2.0,
+                )
+            )
             continue
 
         # Priority group labels or sub-labels ending with ":"
         if re.match(r"^\[[A-Z ]+PRIORITY\]$", line) or (
             line.endswith(":") and len(line) <= 60 and not line.startswith("-")
         ):
-            story.append(Paragraph(escape(line), subheading_style))
+            story.append(
+                _WrappedBlock(
+                    line,
+                    bold_font,
+                    9.2,
+                    13.5,
+                    color_body,
+                    content_width,
+                    space_before=6.0,
+                    space_after=3.0,
+                    keep_with_next=True,
+                )
+            )
             continue
 
-        # Bullet items ("- item" or "• item") with clean native bulletText
+        # Bullet items ("- item", "* item", "• item") with hanging indent & clean gap
         bullet_match = re.match(r"^(?:[-*\u2022])\s+(.+)$", line)
         if bullet_match:
             story.append(
-                Paragraph(
-                    escape(bullet_match.group(1).strip()),
-                    bullet_style,
-                    bulletText=bullet_glyph,
+                _WrappedBlock(
+                    bullet_match.group(1).strip(),
+                    regular_font,
+                    9.2,
+                    14.0,
+                    color_body,
+                    content_width,
+                    left_indent=15.0,
+                    prefix=bullet_glyph,
+                    prefix_font=bold_font,
+                    prefix_size=9.5,
+                    prefix_color=color_brand,
+                    prefix_x=3.5,
+                    space_before=1.0,
+                    space_after=3.5,
                 )
             )
             continue
@@ -572,15 +700,65 @@ def generate_brief_pdf_bytes(
         num_match = re.match(r"^(\d+\.)\s+(.+)$", line)
         if num_match:
             story.append(
-                Paragraph(
-                    escape(num_match.group(2).strip()),
-                    numbered_style,
-                    bulletText=num_match.group(1),
+                _WrappedBlock(
+                    num_match.group(2).strip(),
+                    regular_font,
+                    9.2,
+                    14.0,
+                    color_body,
+                    content_width,
+                    left_indent=18.0,
+                    prefix=num_match.group(1),
+                    prefix_font=bold_font,
+                    prefix_size=8.8,
+                    prefix_color=color_sub,
+                    prefix_x=2.0,
+                    space_before=1.0,
+                    space_after=4.5,
                 )
             )
             continue
 
-        story.append(Paragraph(escape(line), body_style))
+        # Split any inline bullet accidentally placed after prose (e.g. "...place orders • The development team...")
+        if re.search(r"\s+[\u2022]\s+", line):
+            segments = [seg.strip() for seg in re.split(r"\s+[\u2022]\s+", line) if seg.strip()]
+            for seg_idx, seg in enumerate(segments):
+                if seg_idx == 0:
+                    story.append(
+                        _WrappedBlock(seg, regular_font, 9.2, 14.0, color_body, content_width, space_after=3.5)
+                    )
+                else:
+                    story.append(
+                        _WrappedBlock(
+                            seg,
+                            regular_font,
+                            9.2,
+                            14.0,
+                            color_body,
+                            content_width,
+                            left_indent=15.0,
+                            prefix=bullet_glyph,
+                            prefix_font=bold_font,
+                            prefix_size=9.5,
+                            prefix_color=color_brand,
+                            prefix_x=3.5,
+                            space_before=1.0,
+                            space_after=3.5,
+                        )
+                    )
+            continue
+
+        story.append(
+            _WrappedBlock(
+                line,
+                regular_font,
+                9.2,
+                14.0,
+                color_body,
+                content_width,
+                space_after=4.0,
+            )
+        )
 
     doc.build(story, onFirstPage=_draw_header_footer, onLaterPages=_draw_header_footer)
     return buffer.getvalue()
