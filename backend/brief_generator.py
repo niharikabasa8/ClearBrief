@@ -211,8 +211,17 @@ def build_structured_brief(
     }
 
 
-def _safe_pdf_text(text: str) -> str:
-    """Replace unsupported Unicode punctuation with clean ASCII equivalents for core PDF fonts."""
+def _safe_pdf_text(text: str, unicode_font: bool = False) -> str:
+    """Normalize text for PDF rendering.
+
+    When a Unicode TrueType font is registered, preserve currency symbols (₹, €, £, $)
+    and typographic punctuation natively. When falling back to core Helvetica fonts,
+    map non-Latin-1 glyphs to clean ASCII equivalents so ReportLab never corrupts them.
+    """
+    text = text.replace("\u00a0", " ").replace("\t", "    ")
+    if unicode_font:
+        return text
+
     replacements = {
         "\u2014": "--",
         "\u2013": "-",
@@ -220,20 +229,65 @@ def _safe_pdf_text(text: str) -> str:
         "\u2019": "'",
         "\u201c": '"',
         "\u201d": '"',
-        "\u2022": "*",
+        "\u2022": "-",
         "\u2026": "...",
         "\u2192": "->",
         "\u2265": ">=",
         "\u2264": "<=",
         "\u20b9": "INR ",
-        "\u00a0": " ",
         "\u2713": "[OK]",
         "\u26a0": "[!]",
     }
     for src, dst in replacements.items():
         text = text.replace(src, dst)
-    # Strip any remaining non-latin-1 characters gracefully so ReportLab never crashes.
     return text.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def _register_pdf_fonts() -> tuple[str, str, bool]:
+    """Register a clean Unicode TrueType font pair when available.
+
+    Returns (regular_font_name, bold_font_name, is_unicode).
+    Falls back safely to Helvetica / Helvetica-Bold if no TTFont is installed.
+    """
+    from pathlib import Path
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    regular_name = "ClearBriefSans"
+    bold_name = "ClearBriefSans-Bold"
+
+    registered = pdfmetrics.getRegisteredFontNames()
+    if regular_name in registered and bold_name in registered:
+        return regular_name, bold_name, True
+
+    candidates = [
+        (r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\arialbd.ttf"),
+        (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\segoeuib.ttf"),
+        (r"C:\Windows\Fonts\calibri.ttf", r"C:\Windows\Fonts\calibrib.ttf"),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+        ("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+    ]
+
+    for reg_path, bold_path in candidates:
+        if Path(reg_path).is_file() and Path(bold_path).is_file():
+            try:
+                pdfmetrics.registerFont(TTFont(regular_name, reg_path))
+                pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+                pdfmetrics.registerFontFamily(
+                    regular_name,
+                    normal=regular_name,
+                    bold=bold_name,
+                )
+                return regular_name, bold_name, True
+            except Exception:
+                continue
+
+    return "Helvetica", "Helvetica-Bold", False
+
+
+def _clean_spacing(text: str) -> str:
+    """Ensure clean spacing without collapsing intentional content."""
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
 
 
 def generate_brief_pdf_bytes(
@@ -241,29 +295,59 @@ def generate_brief_pdf_bytes(
     title: str = "ClearBrief Project Brief",
     engine_label: str = "",
 ) -> bytes:
-    """Render the exact latest edited project brief text as a clean, formatted PDF."""
+    """Render the exact latest edited project brief text as a clean, formatted PDF.
+
+    Guarantees:
+    - Proper word, bullet, heading, and paragraph spacing (no negative word-space shrinkage).
+    - Full Unicode currency symbol support (₹, €, £, $) when system TTFont is available.
+    - Clean paragraph wrapping and automatic page breaks with no orphaned headings.
+    - Closing note rendered intact inside a bordered callout box (never clipped/truncated).
+    - Exact preservation of latest edited brief content and section order.
+    """
     from reportlab.lib import colors
+    from reportlab.lib.enums import TA_LEFT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.platypus import (
+        HRFlowable,
+        KeepTogether,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+        TableStyle,
+    )
+
+    regular_font, bold_font, is_unicode = _register_pdf_fonts()
+    bullet_glyph = "\u2022" if is_unicode else "-"
+    content_width = A4[0] - (36 * mm)
 
     buffer = io.BytesIO()
 
     def _draw_header_footer(canvas: Any, doc: Any) -> None:
         canvas.saveState()
         width, height = A4
-        canvas.setFont("Helvetica-Bold", 8)
-        canvas.setFillColor(colors.HexColor("#4F46E5"))
-        canvas.drawString(18 * mm, height - 11 * mm, "CLEARBRIEF  |  NEXGEN MINDS")
 
-        canvas.setFont("Helvetica", 8)
+        # Header
+        canvas.setFont(bold_font, 8)
+        canvas.setFillColor(colors.HexColor("#4F46E5"))
+        canvas.drawString(18 * mm, height - 11.5 * mm, "CLEARBRIEF  |  NEXGEN MINDS")
+        canvas.setStrokeColor(colors.HexColor("#E2E8F0"))
+        canvas.setLineWidth(0.5)
+        canvas.line(18 * mm, height - 14.5 * mm, width - 18 * mm, height - 14.5 * mm)
+
+        # Footer
+        canvas.setStrokeColor(colors.HexColor("#E2E8F0"))
+        canvas.setLineWidth(0.5)
+        canvas.line(18 * mm, 15.5 * mm, width - 18 * mm, 15.5 * mm)
+        canvas.setFont(regular_font, 8)
         canvas.setFillColor(colors.HexColor("#64748B"))
         footer_left = f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')}"
         if engine_label:
-            footer_left += f"  |  {_safe_pdf_text(engine_label)}"
-        canvas.drawString(18 * mm, 10 * mm, footer_left)
-        canvas.drawRightString(width - 18 * mm, 10 * mm, f"Page {doc.page}")
+            footer_left += f"  |  {_safe_pdf_text(engine_label, is_unicode)}"
+        canvas.drawString(18 * mm, 10.5 * mm, footer_left)
+        canvas.drawRightString(width - 18 * mm, 10.5 * mm, f"Page {doc.page}")
         canvas.restoreState()
 
     doc = SimpleDocTemplate(
@@ -271,90 +355,188 @@ def generate_brief_pdf_bytes(
         pagesize=A4,
         leftMargin=18 * mm,
         rightMargin=18 * mm,
-        topMargin=18 * mm,
-        bottomMargin=18 * mm,
-        title=_safe_pdf_text(title),
+        topMargin=22 * mm,
+        bottomMargin=22 * mm,
+        title=_safe_pdf_text(title, is_unicode),
         author="ClearBrief - Team NEXGEN MINDS",
     )
 
     styles = getSampleStyleSheet()
+    common_para = {
+        "alignment": TA_LEFT,
+        "wordWrap": "LTR",
+        "splitLongWords": 1,
+        "spaceShrinkage": 0.0,
+    }
+
     title_style = ParagraphStyle(
         "CBTitle",
         parent=styles["Heading1"],
-        fontName="Helvetica-Bold",
-        fontSize=16,
+        fontName=bold_font,
+        fontSize=15.5,
         leading=20,
         textColor=colors.HexColor("#0F172A"),
-        spaceAfter=4,
+        spaceAfter=5,
+        **common_para,
     )
     meta_style = ParagraphStyle(
         "CBMeta",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName=regular_font,
         fontSize=8.5,
-        leading=12,
+        leading=12.5,
         textColor=colors.HexColor("#475569"),
         spaceAfter=2,
+        **common_para,
     )
-    section_style = ParagraphStyle(
-        "CBSection",
+    section_text_style = ParagraphStyle(
+        "CBSectionText",
         parent=styles["Heading2"],
-        fontName="Helvetica-Bold",
-        fontSize=11,
-        leading=15,
+        fontName=bold_font,
+        fontSize=10.5,
+        leading=14,
         textColor=colors.HexColor("#4F46E5"),
-        spaceBefore=10,
-        spaceAfter=3,
+        spaceBefore=0,
+        spaceAfter=0,
+        **common_para,
     )
     subheading_style = ParagraphStyle(
         "CBSubheading",
         parent=styles["Normal"],
-        fontName="Helvetica-Bold",
+        fontName=bold_font,
         fontSize=9.2,
-        leading=13,
+        leading=13.5,
         textColor=colors.HexColor("#1E293B"),
-        spaceBefore=5,
-        spaceAfter=2,
+        spaceBefore=6,
+        spaceAfter=3,
+        keepWithNext=True,
+        **common_para,
     )
     body_style = ParagraphStyle(
         "CBBody",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName=regular_font,
         fontSize=9.2,
-        leading=13.5,
+        leading=14,
         textColor=colors.HexColor("#1E293B"),
-        spaceAfter=2,
+        spaceAfter=3.5,
+        **common_para,
     )
     bullet_style = ParagraphStyle(
         "CBBullet",
         parent=body_style,
-        leftIndent=12,
-        firstLineIndent=-7,
-        spaceAfter=2,
+        leftIndent=15,
+        firstLineIndent=0,
+        bulletIndent=4,
+        bulletFontName=bold_font,
+        bulletFontSize=9.2,
+        bulletColor=colors.HexColor("#4F46E5"),
+        spaceAfter=3,
+    )
+    numbered_style = ParagraphStyle(
+        "CBNumbered",
+        parent=body_style,
+        leftIndent=18,
+        firstLineIndent=0,
+        bulletIndent=2,
+        bulletFontName=bold_font,
+        bulletFontSize=8.8,
+        bulletColor=colors.HexColor("#334155"),
+        spaceAfter=4,
+    )
+    note_style = ParagraphStyle(
+        "CBNote",
+        parent=styles["Normal"],
+        fontName=regular_font,
+        fontSize=8.6,
+        leading=13,
+        textColor=colors.HexColor("#334155"),
+        spaceAfter=0,
+        **common_para,
     )
 
+    def _make_section_heading(text: str) -> Any:
+        tbl = Table(
+            [[Paragraph(escape(text), section_text_style)]],
+            colWidths=[content_width],
+            style=TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 9),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("LINEBELOW", (0, 0), (-1, -1), 0.75, colors.HexColor("#CBD5E1")),
+                ]
+            ),
+        )
+        tbl.keepWithNext = True
+        tbl.spaceAfter = 5
+        return tbl
+
+    def _make_note_callout(note_text: str) -> Any:
+        tbl = Table(
+            [[Paragraph(escape(note_text), note_style)]],
+            colWidths=[content_width],
+            style=TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+                    ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#4F46E5")),
+                    ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+                    ("TOPPADDING", (0, 0), (-1, -1), 8),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ]
+            ),
+        )
+        return KeepTogether([Spacer(1, 10), tbl])
+
+    def _is_divider(line: str) -> bool:
+        return bool(re.fullmatch(r"[=\-_*]{6,}", line))
+
     story: list[Any] = [
-        Paragraph(escape(_safe_pdf_text(title)), title_style),
+        Paragraph(escape(_clean_spacing(_safe_pdf_text(title, is_unicode))), title_style),
         HRFlowable(width="100%", thickness=1.5, color=colors.HexColor("#4F46E5"), spaceAfter=8),
     ]
 
-    for raw_line in brief_text.splitlines():
-        line = _safe_pdf_text(raw_line).strip()
+    raw_lines = brief_text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    idx = 0
+    total_lines = len(raw_lines)
+    last_was_spacer = False
+
+    while idx < total_lines:
+        line = _clean_spacing(_safe_pdf_text(raw_lines[idx], is_unicode))
+        idx += 1
+
         if not line:
-            story.append(Spacer(1, 3))
+            if not last_was_spacer and len(story) > 2:
+                story.append(Spacer(1, 4.5))
+                last_was_spacer = True
             continue
 
-        # Skip pure ASCII divider bars like ==== or ----
-        if re.fullmatch(r"[=\-_*]{6,}", line):
+        if _is_divider(line):
             continue
 
-        # Major numbered headings or all-caps block headers
+        last_was_spacer = False
+
+        # Closing disclaimer note: merge wrapped lines into one clean callout box so it never truncates or splits.
+        if line.startswith("Note:"):
+            note_parts = [line]
+            while idx < total_lines:
+                nxt = _clean_spacing(_safe_pdf_text(raw_lines[idx], is_unicode))
+                if not nxt or _is_divider(nxt):
+                    break
+                note_parts.append(nxt)
+                idx += 1
+            story.append(_make_note_callout(" ".join(note_parts)))
+            continue
+
+        # Major numbered section headings or all-caps block headers
         if (
             re.match(r"^\d+\.\s+[A-Z0-9 &,/-]+$", line)
             or line in {"ORIGINAL CLIENT REQUEST", "EXPLICIT RESPONSIBILITIES STATED"}
         ):
-            story.append(Paragraph(escape(line), section_style))
-            story.append(HRFlowable(width="100%", thickness=0.5, color=colors.HexColor("#CBD5E1"), spaceAfter=3))
+            story.append(_make_section_heading(line))
             continue
 
         # Banner metadata lines
@@ -374,13 +556,28 @@ def generate_brief_pdf_bytes(
             story.append(Paragraph(escape(line), subheading_style))
             continue
 
-        # Bullet items and numbered clarification questions
-        if line.startswith("- "):
-            story.append(Paragraph(f"&bull;&nbsp;{escape(line[2:].strip())}", bullet_style))
+        # Bullet items ("- item" or "• item") with clean native bulletText
+        bullet_match = re.match(r"^(?:[-*\u2022])\s+(.+)$", line)
+        if bullet_match:
+            story.append(
+                Paragraph(
+                    escape(bullet_match.group(1).strip()),
+                    bullet_style,
+                    bulletText=bullet_glyph,
+                )
+            )
             continue
 
-        if re.match(r"^\d+\.\s+", line):
-            story.append(Paragraph(escape(line), bullet_style))
+        # Numbered clarification questions ("1. (Category) Question...")
+        num_match = re.match(r"^(\d+\.)\s+(.+)$", line)
+        if num_match:
+            story.append(
+                Paragraph(
+                    escape(num_match.group(2).strip()),
+                    numbered_style,
+                    bulletText=num_match.group(1),
+                )
+            )
             continue
 
         story.append(Paragraph(escape(line), body_style))

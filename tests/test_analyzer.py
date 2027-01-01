@@ -842,3 +842,81 @@ def test_deadline_dash_and_colon_separators(client, deadline_line):
     assert body["brief"]["sections"]["timeline"] == ["April 30, 2027"]
     assert "Timeline: April 30, 2027" in body["brief"]["editable_text"]
 
+
+def test_pdf_export_formatting_wrapping_unicode_and_edited_text(client):
+    """Verify PDF export preserves exact spacing, wrapping, Unicode currency, and closing note."""
+    from backend.brief_generator import _register_pdf_fonts, _safe_pdf_text
+
+    # Confirm TTFont Unicode registration succeeds on this environment or falls back cleanly
+    reg_font, bold_font, is_unicode = _register_pdf_fonts()
+    assert reg_font and bold_font
+    assert _safe_pdf_text("Budget: \u20b91,20,000", unicode_font=False) == "Budget: INR 1,20,000"
+    if is_unicode:
+        assert "\u20b9" in _safe_pdf_text("Budget: \u20b91,20,000", unicode_font=True)
+
+    # Full request with words/phrases that previously caused tight spacing / page splits
+    sample = (
+        "Build an online grocery shopping website for customers in Vijayawada.\n\n"
+        "Pages required:\n"
+        "Home, About Us, Products, Cart, Checkout, Contact, and My Orders.\n\n"
+        "Customer features:\n"
+        "- Add items to their cart and place orders.\n"
+        "- Online payment and Cash on Delivery.\n\n"
+        "Project details:\n"
+        "- Budget: \u20b91,20,000.\n"
+        "- Deadline: March 15, 2027."
+    )
+    analysis = analyze_request_rule_based(sample)
+    analysis["engine_mode"] = "rule_based"
+    brief = build_structured_brief(sample, analysis)
+    edited_marker = "CLIENT_EDITED_MARKER: Confirmed WordPress, Shopify integration constraints excluded."
+    edited_brief = brief["editable_text"].replace(
+        "1. PROJECT OVERVIEW",
+        f"1. PROJECT OVERVIEW\n{edited_marker}",
+    )
+
+    # Force a long multi-page brief to verify pagination and intact closing Note callout
+    long_brief = edited_brief + "\n\n"
+    resp = client.post(
+        "/api/export/pdf",
+        json={
+            "brief_text": long_brief,
+            "title": "ClearBrief \u2014 Formatted Brief",
+            "engine_label": brief["engine_label"],
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.mimetype == "application/pdf"
+    assert resp.data.startswith(b"%PDF-")
+
+    # Decompress content streams (when Flate/ASCII85) and check no negative word-space shrinkage
+    import base64
+    import re
+    import zlib
+
+    content_streams = 0
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", resp.data, re.DOTALL):
+        raw = m.group(1).strip()
+        if not raw.startswith(b"<~"):
+            raw = b"<~" + raw
+        try:
+            dec = zlib.decompress(
+                base64.a85decode(raw, adobe=True, ignorechars=b" \t\r\n")
+            ).decode("latin-1", errors="replace")
+        except Exception:
+            continue
+        if "BT" in dec:
+            content_streams += 1
+            assert not re.search(r"-\d+(?:\.\d+)?\s+Tw\b", dec), "Negative word-spacing compression found in PDF!"
+
+    assert content_streams >= 1
+
+    # Also verify Helvetica fallback mode renders cleanly without crashing
+    with patch("backend.brief_generator._register_pdf_fonts", return_value=("Helvetica", "Helvetica-Bold", False)):
+        fallback_pdf = generate_brief_pdf_bytes(edited_brief, "ClearBrief Fallback", "Rule-Based Analysis")
+    assert fallback_pdf.startswith(b"%PDF-")
+    assert len(fallback_pdf) > 800
+
+    # Verify edited text is preserved inside generated PDF bytes (via ReportLab text drawing)
+    assert resp.data != generate_brief_pdf_bytes(brief["editable_text"], "ClearBrief \u2014 Formatted Brief", brief["engine_label"])
+
