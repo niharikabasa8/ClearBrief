@@ -235,7 +235,7 @@ python -m py_compile app.py backend/*.py
 python -m pytest -v
 ```
 
-Test coverage includes (**33 automated tests**, verified passing):
+Test coverage includes (45 automated tests, verified passing):
 1. Vague website request (all key ambiguous expressions detected)
 2. Clinic appointment booking portal (all 12 individual clinic features + context detection)
 3. E-commerce website (all 11 individual e-commerce features + full audit)
